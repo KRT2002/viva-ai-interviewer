@@ -7,10 +7,12 @@ Manages session state across 3 screens:
 """
 
 import streamlit as st
-from input_layer import process_inputs
+from input_layer import process_inputs, process_video_input
 from interview_layer import generate_first_question, generate_next_question, get_student_answer
 from evaluation_layer import evaluate_interview, compute_total_score
 from config import MAX_QUESTIONS
+import tempfile
+import os
 
 st.set_page_config(page_title="AI Interviewer", page_icon="🎤", layout="centered")
 
@@ -35,48 +37,108 @@ init_state()
 # ── Screen 1: Project Input ───────────────────────────────────────────────────
 def screen_input():
     st.title("🎤 AI Interview System")
-    st.caption("Phase 1 — Text Input Mode")
+    st.caption("Phase 2 — Video Upload Mode")
     st.divider()
 
-    st.subheader("Step 1: Describe your project")
-    project_description = st.text_area(
-        "Paste your project description, slides content, or code snippets",
-        height=200,
-        placeholder="e.g. We built a real-time object detection system using YOLOv8...",
+    mode = st.radio(
+        "Input mode",
+        ["📹 Upload presentation video", "📝 Manual text input (Phase 1 fallback)"],
+        horizontal=True,
     )
 
-    st.subheader("Step 2: Your opening explanation")
-    opening_explanation = st.text_area(
-        "Explain your project in your own words (as if speaking to the interviewer)",
-        height=150,
-        placeholder="e.g. Our project solves the problem of...",
-    )
+    context = None
 
-    max_q = st.number_input(
-        "Max questions in this session",
-        min_value=1, max_value=10, value=MAX_QUESTIONS, step=1
-    )
+    # ── Video upload mode ──
+    if mode == "📹 Upload presentation video":
+        st.subheader("Upload your presentation video")
+        st.caption("Screen recording with your voice narration. Supported: mp4, webm, mov.")
+        video_file = st.file_uploader("Choose video file", type=["mp4", "webm", "mov"])
 
-    st.divider()
+        description_override = st.text_area(
+            "Optional: Add project description (used if OCR extracts too little from video)",
+            height=100,
+            placeholder="e.g. We built a real-time object detection system using YOLOv8...",
+        )
 
-    if st.button("🚀 Start Interview", use_container_width=True, type="primary"):
-        if not project_description.strip() or not opening_explanation.strip():
-            st.error("Please fill in both fields before starting.")
-            return
+        max_q = st.number_input(
+            "Max questions in this session",
+            min_value=1, max_value=10, value=MAX_QUESTIONS, step=1
+        )
+        st.session_state["max_questions_override"] = int(max_q)
 
-        with st.spinner("Preparing your interview..."):
-            # Store max_q override in session
-            st.session_state["max_questions_override"] = int(max_q)
+        if video_file and st.button("🚀 Process Video & Start Interview", use_container_width=True, type="primary"):
+            with tempfile.NamedTemporaryFile(suffix=os.path.splitext(video_file.name)[1], delete=False) as tmp:
+                tmp.write(video_file.read())
+                tmp_path = tmp.name
+            try:
+                with st.spinner("🎬 Extracting screen content via OCR..."):
+                    context = process_video_input(tmp_path, description_override)
+                # Store in session so confirm button can access it on next rerun
+                st.session_state["processed_video_context"] = context
+                st.rerun()
+            except Exception as e:
+                st.error(f"Video processing failed: {e}. Please try manual text input.")
+            finally:
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+
+        # Rendered on the rerun after processing completes
+        if st.session_state.get("processed_video_context"):
+            context = st.session_state["processed_video_context"]
+            st.success("✅ Video processed successfully!")
+            with st.expander("📄 Preview extracted content"):
+                st.markdown("**Screen content (OCR):**")
+                st.text(context["_raw_screen_text"] or "— Nothing extracted —")
+                st.markdown("**Your speech (Whisper transcript):**")
+                st.text(context["_raw_audio_transcript"] or "— Nothing extracted —")
+
+            if st.button("✅ Looks good — Start Interview", use_container_width=True, type="primary"):
+                st.session_state.pop("processed_video_context", None)
+                _launch_interview(context, st.session_state["max_questions_override"])
+
+    # ── Manual text fallback ──
+    else:
+        st.subheader("Step 1: Describe your project")
+        project_description = st.text_area(
+            "Paste your project description, slides content, or code snippets",
+            height=200,
+            placeholder="e.g. We built a real-time object detection system using YOLOv8...",
+        )
+
+        st.subheader("Step 2: Your opening explanation")
+        opening_explanation = st.text_area(
+            "Explain your project in your own words",
+            height=150,
+            placeholder="e.g. Our project solves the problem of...",
+        )
+
+        max_q = st.number_input(
+            "Max questions in this session",
+            min_value=1, max_value=10, value=MAX_QUESTIONS, step=1
+        )
+
+        st.divider()
+
+        if st.button("🚀 Start Interview", use_container_width=True, type="primary"):
+            if not project_description.strip() or not opening_explanation.strip():
+                st.error("Please fill in both fields before starting.")
+                return
             context = process_inputs(project_description, opening_explanation)
-            st.session_state["context"] = context
-            question = generate_first_question(context)
-            st.session_state["current_question"] = question
-            st.session_state["question_count"] = 1
-            st.session_state["conversation_history"].append(
-                {"role": "assistant", "content": question}
-            )
-            st.session_state["screen"] = "interview"
-            st.rerun()
+            _launch_interview(context, int(max_q))
+
+
+def _launch_interview(context: dict, max_q: int):
+    with st.spinner("Preparing your first question..."):
+        st.session_state["max_questions_override"] = max_q
+        st.session_state["context"] = context
+        question = generate_first_question(context)
+        st.session_state["current_question"] = question
+        st.session_state["question_count"] = 1
+        st.session_state["conversation_history"].append(
+            {"role": "assistant", "content": question}
+        )
+        st.session_state["screen"] = "interview"
+        st.rerun()
 
 
 # ── Screen 2: Interview Loop ──────────────────────────────────────────────────
@@ -88,42 +150,54 @@ def screen_interview():
     st.progress(q_count / max_q, text=f"Question {q_count} of {max_q}")
     st.divider()
 
-    # Show current question
     st.subheader(f"Q{q_count}:")
     st.info(st.session_state["current_question"])
+    st.caption("🔊 Question spoken aloud via TTS.")
 
-    st.caption("🔊 Question has been spoken aloud via TTS.")
+    st.divider()
 
-    # Answer input
-    answer = st.text_area(
-        "Your answer",
-        height=150,
-        key=f"answer_{st.session_state['answer_input_key']}",
-        placeholder="Type your answer here...",
-    )
+    # Answer mode: mic first, textarea as fallback
+    st.subheader("Your Answer")
 
-    col1, col2 = st.columns([3, 1])
+    col_mic, col_end = st.columns([3, 1])
 
-    with col1:
-        submit = st.button("Submit Answer ➜", use_container_width=True, type="primary")
-
-    with col2:
+    with col_mic:
+        record = st.button("🎙️ Record Answer via Mic", use_container_width=True, type="primary")
+    with col_end:
         end_early = st.button("End Interview", use_container_width=True)
 
     if end_early:
         _finalize_interview()
         return
 
-    if submit:
-        if not answer.strip():
-            st.warning("Please type your answer before submitting.")
+    # Fallback textarea always visible
+    typed_answer = st.text_area(
+        "Or type your answer (used if mic recording fails or is skipped)",
+        height=120,
+        key=f"answer_{st.session_state['answer_input_key']}",
+        placeholder="Type your answer here as fallback...",
+    )
+
+    if record:
+        with st.spinner(f"🎙️ Recording... speak now (up to {st.session_state.get('mic_seconds', 30)}s, then auto-stops)"):
+            transcribed = get_student_answer(typed_answer=None)
+
+        if transcribed:
+            st.success(f"✅ Transcribed: *{transcribed}*")
+            st.session_state["pending_answer"] = transcribed
+        else:
+            st.warning("Mic recording failed or no audio detected. Please type your answer below and click Submit.")
+
+    # Submit button — uses pending mic answer if available, else typed
+    if st.button("Submit Answer ➜", use_container_width=True):
+        final_answer = st.session_state.pop("pending_answer", None) or typed_answer.strip()
+
+        if not final_answer:
+            st.warning("Please record or type your answer before submitting.")
             return
 
-        student_answer = get_student_answer(typed_answer=answer.strip())
-
-        # Append answer to history
         st.session_state["conversation_history"].append(
-            {"role": "user", "content": student_answer}
+            {"role": "user", "content": final_answer}
         )
 
         with st.spinner("Thinking of next question..."):

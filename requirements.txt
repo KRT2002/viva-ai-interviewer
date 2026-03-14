@@ -2,3 +2,14 @@ streamlit
 groq
 pyttsx3
 python-dotenv
+
+# Phase 2: video processing
+opencv-python
+pytesseract
+Pillow
+moviepy
+
+# Phase 2: mic recording + audio
+sounddevice
+soundfile
+numpy

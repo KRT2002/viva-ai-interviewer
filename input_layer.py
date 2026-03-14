@@ -1,37 +1,45 @@
 """
 Input Layer
 Phase 1: Accepts pasted project description + opening explanation as text.
-Phase 2 stubs: OCR from screen capture, STT from microphone audio.
+Phase 2: Processes uploaded video — OCR for screen content, Whisper for speech.
 """
+
+from video_processor import process_video
 
 
 def process_inputs(project_description: str, opening_explanation: str) -> dict:
     """
-    Cleans and structures raw inputs into a context object
-    consumed by all downstream layers.
+    Phase 1: Cleans and structures raw text inputs into a context object.
     """
-    context = {
+    return {
         "project_description": project_description.strip(),
         "opening_explanation": opening_explanation.strip(),
     }
-    return context
 
 
-# TODO: PHASE 2 - Replace project_description input with this
-def capture_screen_ocr() -> str:
+def process_video_input(video_path: str, description_override: str = "") -> dict:
     """
-    Captures current screen and extracts text via OCR.
-    Returns extracted text string.
-    Libraries to use: Pillow for screenshot, pytesseract for OCR.
-    """
-    raise NotImplementedError("Phase 2: OCR screen capture not yet implemented.")
+    Phase 2: Processes an uploaded video file into the same context object
+    that all downstream layers consume.
 
+    - screen_text (OCR'd frames) → maps to project_description
+    - audio_transcript (Whisper) → maps to opening_explanation
+    - description_override: optional manual text to prepend to screen content
+      (shown in UI as fallback if OCR yields too little text)
+    """
+    result = process_video(video_path)
 
-# TODO: PHASE 2 - Replace opening_explanation input with this
-def transcribe_opening_audio() -> str:
-    """
-    Records student's opening explanation via microphone.
-    Sends audio to Groq Whisper STT API.
-    Returns transcribed text string.
-    """
-    raise NotImplementedError("Phase 2: Audio transcription not yet implemented.")
+    screen_text = result["screen_text"].strip()
+    audio_transcript = result["audio_transcript"].strip()
+
+    # If OCR returned very little, use manual override if provided
+    if len(screen_text) < 100 and description_override.strip():
+        screen_text = description_override.strip() + "\n\n[OCR output was minimal]\n" + screen_text
+
+    return {
+        "project_description": screen_text or "No screen content could be extracted.",
+        "opening_explanation": audio_transcript or "No audio transcript could be extracted.",
+        # Carry raw outputs for UI display
+        "_raw_screen_text": screen_text,
+        "_raw_audio_transcript": audio_transcript,
+    }

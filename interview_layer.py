@@ -87,11 +87,9 @@ def generate_next_question(context: dict, conversation_history: list) -> str | N
 
 def get_student_answer(typed_answer: str = None) -> str:
     """
-    Phase 1: Returns typed answer directly.
-    Phase 2: Tries STT first, falls back to typed answer.
+    Phase 2: Tries mic STT first, falls back to typed answer if STT fails or returns None.
     """
-    # TODO: PHASE 2 - Uncomment below to enable voice answers
-    # transcribed = capture_and_transcribe()
-    # if transcribed:
-    #     return transcribed
+    transcribed = capture_and_transcribe()
+    if transcribed:
+        return transcribed
     return typed_answer or ""
